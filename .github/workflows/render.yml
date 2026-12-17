@@ -3,10 +3,30 @@ name: Render
 on:
   workflow_dispatch:
     inputs:
-      frames:
-        description: "Total frames to render (e.g. 3240)"
+      mode:
+        description: "Render mode (benchmark renders frame_list in one job; chunk renders a range in 20 parts)"
         required: true
-        default: "3240"
+        type: choice
+        options:
+          - benchmark
+          - chunk
+        default: benchmark
+      start_frame:
+        description: "First frame (chunk mode)"
+        required: true
+        default: "1"
+      frames:
+        description: "Total frames to render in chunk mode (e.g. 3240 for the full video)"
+        required: true
+        default: "12"
+      samples:
+        description: "Cycles samples"
+        required: true
+        default: "16"
+      frame_list:
+        description: "Comma-separated exact frames (benchmark mode)"
+        required: false
+        default: "1,428,620,850,1200,1660,2000,2400,2650,2876,3050,3240"
 
 permissions:
   contents: read
@@ -16,7 +36,58 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  render:
+  benchmark:
+    if: inputs.mode == 'benchmark'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        part: [0]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blender
+        run: |
+          for mirror in https://download.blender.org/release/Blender4.5 https://mirrors.tuna.tsinghua.edu.cn/blender/release/Blender4.5 https://mirrors.hust.edu.cn/blender/release/Blender4.5; do
+            curl -fL -o blender.tar.xz "$mirror/blender-4.5.17-linux-x64.tar.xz" && break
+          done
+          mkdir -p blender
+          tar -xJf blender.tar.xz -C blender --strip-components=1
+      - name: Get scene
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v2 --repo lesliejusto123/useless-hero-render --pattern scene_fast.blend --output scene_fast.blend
+      - name: Scene settings readback
+        env:
+          SAMPLES: ${{ inputs.samples }}
+        run: |
+          xvfb-run -a -s "-screen 0 1920x1920x24" ./blender/blender -b scene_fast.blend -noaudio --python-expr "import bpy,os; s=bpy.context.scene; print('ENGINE', s.render.engine); print('RES', s.render.resolution_x, s.render.resolution_y, s.render.resolution_percentage); print('FRAME_RANGE', s.frame_start, s.frame_end, s.render.fps); print('SAMPLES_BEFORE', getattr(s.cycles, 'samples', None)); s.cycles.samples=int(os.environ.get('SAMPLES','16')); print('SAMPLES_SET', s.cycles.samples)"
+      - name: Render benchmark frames
+        env:
+          FRAME_LIST: ${{ inputs.frame_list }}
+          SAMPLES: ${{ inputs.samples }}
+        run: |
+          mkdir -p out
+          IFS=',' read -ra LIST <<< "$FRAME_LIST"
+          for F in "${LIST[@]}"; do
+            F=$(echo "$F" | tr -d ' ')
+            if [ -z "$F" ]; then continue; fi
+            echo "Rendering benchmark frame $F"
+            xvfb-run -a -s "-screen 0 1920x1920x24" ./blender/blender -b scene_fast.blend -noaudio --python-expr "import bpy,os; bpy.context.scene.cycles.samples=int(os.environ.get('SAMPLES','16'))" -o "$PWD/out/frame_####" -F PNG -f "$F"
+          done
+          ls -lh out
+      - name: Upload benchmark frames
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-frames
+          path: out/frame_*.png
+          if-no-files-found: warn
+
+  chunk:
+    if: inputs.mode == 'chunk'
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     strategy:
@@ -28,7 +99,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Blender
         run: |
-          for mirror in https://download.blender.org/release/Blender4.5 https://mirrors.tuna.tsinghua.edu.cn/blender/release/Blender4.5 https://ftp.nluug.nl/pub/graphics/blender/release/Blender4.5; do
+          for mirror in https://download.blender.org/release/Blender4.5 https://mirrors.tuna.tsinghua.edu.cn/blender/release/Blender4.5 https://mirrors.hust.edu.cn/blender/release/Blender4.5; do
             curl -fL -o blender.tar.xz "$mirror/blender-4.5.17-linux-x64.tar.xz" && break
           done
           mkdir -p blender
@@ -37,49 +108,62 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download v1 --repo lesliejusto123/useless-hero-render --pattern scene.blend --output scene.blend
+          gh release download v2 --repo lesliejusto123/useless-hero-render --pattern scene_fast.blend --output scene_fast.blend
+      - name: Scene settings readback
+        env:
+          SAMPLES: ${{ inputs.samples }}
+        run: |
+          xvfb-run -a -s "-screen 0 1920x1920x24" ./blender/blender -b scene_fast.blend -noaudio --python-expr "import bpy,os; s=bpy.context.scene; print('ENGINE', s.render.engine); print('RES', s.render.resolution_x, s.render.resolution_y, s.render.resolution_percentage); print('FRAME_RANGE', s.frame_start, s.frame_end, s.render.fps); print('SAMPLES_BEFORE', getattr(s.cycles, 'samples', None)); s.cycles.samples=int(os.environ.get('SAMPLES','16')); print('SAMPLES_SET', s.cycles.samples)"
       - name: Render part
         env:
           PART: ${{ matrix.part }}
+          START_FRAME: ${{ inputs.start_frame }}
           FRAMES: ${{ inputs.frames }}
+          SAMPLES: ${{ inputs.samples }}
         run: |
-          N=${{ inputs.frames }}
+          N=$FRAMES
           PER=$(( (N + 19) / 20 ))
-          S=$(( PART * PER + 1 ))
+          S=$(( START_FRAME + PART * PER ))
           E=$(( S + PER - 1 ))
-          if [ "$E" -gt "$N" ]; then E=$N; fi
-          echo "PART=$PART S=$S E=$E PER=$PER N=$N"
-          xvfb-run -a -s "-screen 0 1920x1920x24" ./blender/blender -b scene.blend -noaudio -o "$PWD/out/frame_####" -F PNG -s $S -e $E -a
+          MAXE=$(( START_FRAME + N - 1 ))
+          if [ "$E" -gt "$MAXE" ]; then E=$MAXE; fi
+          echo "PART=$PART S=$S E=$E PER=$PER N=$N START_FRAME=$START_FRAME"
+          xvfb-run -a -s "-screen 0 1920x1920x24" ./blender/blender -b scene_fast.blend -noaudio --python-expr "import bpy,os; bpy.context.scene.cycles.samples=int(os.environ.get('SAMPLES','16'))" -o "$PWD/out/frame_####" -F PNG -s "$S" -e "$E" -a
           ls -lh out
-      - name: Upload frames
+      - name: Upload frames part
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: frames-${{ matrix.part }}
+          name: frames-part-${{ matrix.part }}
           path: out/frame_*.png
-          if-no-files-found: error
+          if-no-files-found: warn
+
   video:
-    needs: render
+    if: inputs.mode == 'chunk' && inputs.frames == '3240' && inputs.start_frame == '1'
+    needs: chunk
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 120
     steps:
-      - name: Download frames
+      - name: Download all frames
         uses: actions/download-artifact@v4
         with:
-          pattern: frames-*
+          pattern: frames-part-*
+          path: frames
           merge-multiple: true
-      - name: Assemble
+      - name: Check frames and make video
         env:
           FRAMES: ${{ inputs.frames }}
+          START_FRAME: ${{ inputs.start_frame }}
         run: |
-          mkdir -p frames
-          cp -v artifacts/frame_*.png frames/
-          COUNT=$(ls frames/frame_*.png | wc -l)
-          echo "COUNT=$COUNT FRAMES=$FRAMES"
-          if [ "$COUNT" -ne "$FRAMES" ]; then echo "Frame count mismatch: got $COUNT expected $FRAMES"; exit 1; fi
-          ffmpeg -framerate 24 -start_number 1 -i frames/frame_%04d.png -c:v libx264 -crf 18 -pix_fmt yuv420p -movflags +faststart video.mp4
-          ls -lh
+          N=$(find frames -name 'frame_*.png' | wc -l)
+          echo "COUNT=$N EXPECTED=$FRAMES"
+          test "$N" -eq "$FRAMES"
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+          ffmpeg -y -framerate 30 -start_number "$START_FRAME" -i frames/frame_%04d.png -c:v libx264 -pix_fmt yuv420p -crf 18 render.mp4
+          ls -lh render.mp4
       - name: Upload video
         uses: actions/upload-artifact@v4
         with:
-          name: video
-          path: video.mp4
+          name: render-video
+          path: render.mp4
+          if-no-files-found: error
