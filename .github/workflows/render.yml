@@ -28,12 +28,16 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Blender
         run: |
-          curl -fL -o blender.tar.xz https://download.blender.org/release/Blender4.5/blender-4.5.17-linux-x64.tar.xz
+          for mirror in https://download.blender.org/release/Blender4.5 https://mirrors.tuna.tsinghua.edu.cn/blender/release/Blender4.5 https://ftp.nluug.nl/pub/graphics/blender/release/Blender4.5; do
+            curl -fL -o blender.tar.xz "$mirror/blender-4.5.17-linux-x64.tar.xz" && break
+          done
           mkdir -p blender
           tar -xJf blender.tar.xz -C blender --strip-components=1
       - name: Get scene
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          curl -fL -o scene.blend https://github.com/lesliejusto123/useless-hero-render/releases/download/v1/scene.blend
+          gh release download v1 --repo lesliejusto123/useless-hero-render --pattern scene.blend --output scene.blend
       - name: Render part
         env:
           PART: ${{ matrix.part }}
@@ -62,13 +66,13 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           pattern: frames-*
-          merge-multiple: false
+          merge-multiple: true
       - name: Assemble
         env:
           FRAMES: ${{ inputs.frames }}
         run: |
           mkdir -p frames
-          for a in artifacts/frames-*; do cp -v "$a"/frame_*.png frames/; done
+          cp -v artifacts/frame_*.png frames/
           COUNT=$(ls frames/frame_*.png | wc -l)
           echo "COUNT=$COUNT FRAMES=$FRAMES"
           if [ "$COUNT" -ne "$FRAMES" ]; then echo "Frame count mismatch: got $COUNT expected $FRAMES"; exit 1; fi
