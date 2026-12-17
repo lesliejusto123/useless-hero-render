@@ -1,0 +1,81 @@
+name: Render
+
+on:
+  workflow_dispatch:
+    inputs:
+      frames:
+        description: "Total frames to render (e.g. 3240)"
+        required: true
+        default: "3240"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: render-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        part: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blender
+        run: |
+          curl -fL -o blender.tar.xz https://download.blender.org/release/Blender4.5/blender-4.5.17-linux-x64.tar.xz
+          mkdir -p blender
+          tar -xJf blender.tar.xz -C blender --strip-components=1
+      - name: Get scene
+        run: |
+          curl -fL -o scene.blend https://github.com/lesliejusto123/useless-hero-render/releases/download/v1/scene.blend
+      - name: Render part
+        env:
+          PART: ${{ matrix.part }}
+          FRAMES: ${{ inputs.frames }}
+        run: |
+          N=${{ inputs.frames }}
+          PER=$(( (N + 19) / 20 ))
+          S=$(( PART * PER + 1 ))
+          E=$(( S + PER - 1 ))
+          if [ "$E" -gt "$N" ]; then E=$N; fi
+          echo "PART=$PART S=$S E=$E PER=$PER N=$N"
+          xvfb-run -a -s "-screen 0 1920x1920x24" ./blender/blender -b scene.blend -noaudio -o "$PWD/out/frame_####" -F PNG -s $S -e $E -a
+          ls -lh out
+      - name: Upload frames
+        uses: actions/upload-artifact@v4
+        with:
+          name: frames-${{ matrix.part }}
+          path: out/frame_*.png
+          if-no-files-found: error
+  video:
+    needs: render
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Download frames
+        uses: actions/download-artifact@v4
+        with:
+          pattern: frames-*
+          merge-multiple: false
+      - name: Assemble
+        env:
+          FRAMES: ${{ inputs.frames }}
+        run: |
+          mkdir -p frames
+          for a in artifacts/frames-*; do cp -v "$a"/frame_*.png frames/; done
+          COUNT=$(ls frames/frame_*.png | wc -l)
+          echo "COUNT=$COUNT FRAMES=$FRAMES"
+          if [ "$COUNT" -ne "$FRAMES" ]; then echo "Frame count mismatch: got $COUNT expected $FRAMES"; exit 1; fi
+          ffmpeg -framerate 24 -start_number 1 -i frames/frame_%04d.png -c:v libx264 -crf 18 -pix_fmt yuv420p -movflags +faststart video.mp4
+          ls -lh
+      - name: Upload video
+        uses: actions/upload-artifact@v4
+        with:
+          name: video
+          path: video.mp4
