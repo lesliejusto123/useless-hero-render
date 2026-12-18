@@ -10,7 +10,7 @@ on:
         options:
           - benchmark
           - chunk
-        default: benchmark
+        default: chunk
       start_frame:
         description: "First frame (chunk mode)"
         required: true
@@ -18,7 +18,7 @@ on:
       frames:
         description: "Total frames to render in chunk mode (e.g. 3240 for the full video)"
         required: true
-        default: "12"
+        default: "1620"
       samples:
         description: "Cycles samples"
         required: true
