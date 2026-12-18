@@ -14,11 +14,11 @@ on:
       start_frame:
         description: "First frame (chunk mode)"
         required: true
-        default: "1"
+        default: "466"
       frames:
         description: "Total frames to render in chunk mode (e.g. 3240 for the full video)"
         required: true
-        default: "1620"
+        default: "1388"
       samples:
         description: "Cycles samples"
         required: true
@@ -58,12 +58,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download v2 --repo lesliejusto123/useless-hero-render --pattern scene_fast.blend --output scene_fast.blend
+          gh release download v3 --repo lesliejusto123/useless-hero-render --pattern scene_fixed_v5.blend --output scene_fixed_v5.blend
       - name: Scene settings readback
         env:
           SAMPLES: ${{ inputs.samples }}
         run: |
-          xvfb-run -a -s "-screen 0 1920x1920x24" ./blender/blender -b scene_fast.blend -noaudio --python-expr "import bpy,os; s=bpy.context.scene; print('ENGINE', s.render.engine); print('RES', s.render.resolution_x, s.render.resolution_y, s.render.resolution_percentage); print('FRAME_RANGE', s.frame_start, s.frame_end, s.render.fps); print('SAMPLES_BEFORE', getattr(s.cycles, 'samples', None)); s.cycles.samples=int(os.environ.get('SAMPLES','16')); print('SAMPLES_SET', s.cycles.samples)"
+          xvfb-run -a -s "-screen 0 1920x1920x24" ./blender/blender -b scene_fixed_v5.blend -noaudio --python-expr "import bpy,os; s=bpy.context.scene; print('ENGINE', s.render.engine); print('RES', s.render.resolution_x, s.render.resolution_y, s.render.resolution_percentage); print('FRAME_RANGE', s.frame_start, s.frame_end, s.render.fps); print('SAMPLES_BEFORE', getattr(s.cycles, 'samples', None)); s.cycles.samples=int(os.environ.get('SAMPLES','16')); print('SAMPLES_SET', s.cycles.samples)"
       - name: Render benchmark frames
         env:
           FRAME_LIST: ${{ inputs.frame_list }}
@@ -75,7 +75,7 @@ jobs:
             F=$(echo "$F" | tr -d ' ')
             if [ -z "$F" ]; then continue; fi
             echo "Rendering benchmark frame $F"
-            xvfb-run -a -s "-screen 0 1920x1920x24" ./blender/blender -b scene_fast.blend -noaudio --python-expr "import bpy,os; bpy.context.scene.cycles.samples=int(os.environ.get('SAMPLES','16'))" -o "$PWD/out/frame_####" -F PNG -f "$F"
+            xvfb-run -a -s "-screen 0 1920x1920x24" ./blender/blender -b scene_fixed_v5.blend -noaudio --python-expr "import bpy,os; bpy.context.scene.cycles.samples=int(os.environ.get('SAMPLES','16'))" -o "$PWD/out/frame_####" -F PNG -f "$F"
           done
           ls -lh out
       - name: Upload benchmark frames
@@ -108,12 +108,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download v2 --repo lesliejusto123/useless-hero-render --pattern scene_fast.blend --output scene_fast.blend
+          gh release download v3 --repo lesliejusto123/useless-hero-render --pattern scene_fixed_v5.blend --output scene_fixed_v5.blend
       - name: Scene settings readback
         env:
           SAMPLES: ${{ inputs.samples }}
         run: |
-          xvfb-run -a -s "-screen 0 1920x1920x24" ./blender/blender -b scene_fast.blend -noaudio --python-expr "import bpy,os; s=bpy.context.scene; print('ENGINE', s.render.engine); print('RES', s.render.resolution_x, s.render.resolution_y, s.render.resolution_percentage); print('FRAME_RANGE', s.frame_start, s.frame_end, s.render.fps); print('SAMPLES_BEFORE', getattr(s.cycles, 'samples', None)); s.cycles.samples=int(os.environ.get('SAMPLES','16')); print('SAMPLES_SET', s.cycles.samples)"
+          xvfb-run -a -s "-screen 0 1920x1920x24" ./blender/blender -b scene_fixed_v5.blend -noaudio --python-expr "import bpy,os; s=bpy.context.scene; print('ENGINE', s.render.engine); print('RES', s.render.resolution_x, s.render.resolution_y, s.render.resolution_percentage); print('FRAME_RANGE', s.frame_start, s.frame_end, s.render.fps); print('SAMPLES_BEFORE', getattr(s.cycles, 'samples', None)); s.cycles.samples=int(os.environ.get('SAMPLES','16')); print('SAMPLES_SET', s.cycles.samples)"
       - name: Render part
         env:
           PART: ${{ matrix.part }}
@@ -128,7 +128,7 @@ jobs:
           MAXE=$(( START_FRAME + N - 1 ))
           if [ "$E" -gt "$MAXE" ]; then E=$MAXE; fi
           echo "PART=$PART S=$S E=$E PER=$PER N=$N START_FRAME=$START_FRAME"
-          xvfb-run -a -s "-screen 0 1920x1920x24" ./blender/blender -b scene_fast.blend -noaudio --python-expr "import bpy,os; bpy.context.scene.cycles.samples=int(os.environ.get('SAMPLES','16'))" -o "$PWD/out/frame_####" -F PNG -s "$S" -e "$E" -a
+          xvfb-run -a -s "-screen 0 1920x1920x24" ./blender/blender -b scene_fixed_v5.blend -noaudio --python-expr "import bpy,os; bpy.context.scene.cycles.samples=int(os.environ.get('SAMPLES','16'))" -o "$PWD/out/frame_####" -F PNG -s "$S" -e "$E" -a
           ls -lh out
       - name: Upload frames part
         if: always()
