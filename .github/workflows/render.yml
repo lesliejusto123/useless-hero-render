@@ -51,6 +51,8 @@ jobs:
         part: [0]
     steps:
       - uses: actions/checkout@v4
+      - name: Install Blender system libraries
+        run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libxkbcommon-x11-0 libx11-6 libxext6 libxi6 libxrandr2 libxcursor1 libxinerama1 libxxf86vm1 libxfixes3 libxrender1 libsm6 libice6 libxcb1
       - name: Install Blender
         run: |
           for mirror in https://download.blender.org/release/Blender4.5 https://mirrors.tuna.tsinghua.edu.cn/blender/release/Blender4.5 https://mirrors.hust.edu.cn/blender/release/Blender4.5; do
@@ -162,6 +164,8 @@ jobs:
       matrix: ${{ fromJSON(needs.prep.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
+      - name: Install Blender system libraries
+        run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libxkbcommon-x11-0 libx11-6 libxext6 libxi6 libxrandr2 libxcursor1 libxinerama1 libxxf86vm1 libxfixes3 libxrender1 libsm6 libice6 libxcb1
       - name: Install Blender
         run: |
           for mirror in https://download.blender.org/release/Blender4.5 https://mirrors.tuna.tsinghua.edu.cn/blender/release/Blender4.5 https://mirrors.hust.edu.cn/blender/release/Blender4.5; do
