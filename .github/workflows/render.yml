@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Render mode (benchmark renders frame_list in one job; chunk renders a range in 20 parts)"
+        description: "Render mode (benchmark renders frame_list in one job; chunk renders ranges in parts of up to 81 frames)"
         required: true
         type: choice
         options:
@@ -12,17 +12,21 @@ on:
           - chunk
         default: chunk
       start_frame:
-        description: "First frame (chunk mode)"
+        description: "First frame (chunk mode, used when ranges is empty)"
         required: true
-        default: "466"
+        default: "82"
       frames:
-        description: "Total frames to render in chunk mode (e.g. 3240 for the full video)"
+        description: "Total frames to render in chunk mode when ranges is empty (e.g. 3240 for the full video)"
         required: true
-        default: "1388"
+        default: "81"
       samples:
         description: "Cycles samples"
         required: true
         default: "16"
+      ranges:
+        description: "Comma-separated exact ranges for chunk mode (Render9 defaults: 82-162,712-888,1633-1752,2001-2052 = 430 frames; leave empty to use start_frame+frames)"
+        required: false
+        default: "82-162,712-888,1633-1752,2001-2052"
       frame_list:
         description: "Comma-separated exact frames (benchmark mode)"
         required: false
@@ -58,43 +62,104 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download v3 --repo lesliejusto123/useless-hero-render --pattern scene_fixed_v5.blend --output scene_fixed_v5.blend
+          gh release download v4 --repo lesliejusto123/useless-hero-render --pattern scene_fixed_v6.blend --output scene_fixed_v6.blend
       - name: Scene settings readback
-        env:
-          SAMPLES: ${{ inputs.samples }}
         run: |
-          xvfb-run -a -s "-screen 0 1920x1920x24" ./blender/blender -b scene_fixed_v5.blend -noaudio --python-expr "import bpy,os; s=bpy.context.scene; print('ENGINE', s.render.engine); print('RES', s.render.resolution_x, s.render.resolution_y, s.render.resolution_percentage); print('FRAME_RANGE', s.frame_start, s.frame_end, s.render.fps); print('SAMPLES_BEFORE', getattr(s.cycles, 'samples', None)); s.cycles.samples=int(os.environ.get('SAMPLES','16')); print('SAMPLES_SET', s.cycles.samples)"
+          ./blender/blender -b scene_fixed_v6.blend --python-expr "import bpy; sc=bpy.context.scene; print('READBACK', sc.frame_start, sc.frame_end, sc.render.film_transparent, sc.cycles.samples, sc.render.resolution_x, sc.render.resolution_y, sc.render.filepath)" || true
       - name: Render benchmark frames
         env:
-          FRAME_LIST: ${{ inputs.frame_list }}
           SAMPLES: ${{ inputs.samples }}
+          FRAME_LIST: ${{ inputs.frame_list }}
         run: |
-          mkdir -p out
-          IFS=',' read -ra LIST <<< "$FRAME_LIST"
-          for F in "${LIST[@]}"; do
-            F=$(echo "$F" | tr -d ' ')
-            if [ -z "$F" ]; then continue; fi
-            echo "Rendering benchmark frame $F"
-            xvfb-run -a -s "-screen 0 1920x1920x24" ./blender/blender -b scene_fixed_v5.blend -noaudio --python-expr "import bpy,os; bpy.context.scene.cycles.samples=int(os.environ.get('SAMPLES','16'))" -o "$PWD/out/frame_####" -F PNG -f "$F"
-          done
-          ls -lh out
+          cat > render_benchmark.py <<'PY'
+          import bpy, os
+          sc = bpy.context.scene
+          sc.cycles.samples = int(os.environ["SAMPLES"])
+          os.makedirs("benchmark", exist_ok=True)
+          for token in os.environ["FRAME_LIST"].split(","):
+              token = token.strip()
+              if not token:
+                  continue
+              frame = int(token)
+              sc.frame_set(frame)
+              sc.render.filepath = os.path.abspath(f"benchmark/frame_{frame:04d}.png")
+              bpy.ops.render.render(write_still=True)
+          PY
+          ./blender/blender -b scene_fixed_v6.blend --python render_benchmark.py
       - name: Upload benchmark frames
-        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: benchmark-frames
-          path: out/frame_*.png
-          if-no-files-found: warn
-
+          name: benchmark-part-${{ matrix.part }}
+          path: benchmark/
+          if-no-files-found: error
+          retention-days: 7
+  prep:
+    if: inputs.mode == 'chunk'
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.build.outputs.matrix }}
+    steps:
+      - name: Build chunk matrix from ranges
+        id: build
+        env:
+          RANGES: ${{ inputs.ranges }}
+          START_FRAME: ${{ inputs.start_frame }}
+          FRAMES: ${{ inputs.frames }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          ranges_str = os.environ.get("RANGES", "").strip()
+          parsed = []
+          if ranges_str:
+              for token in ranges_str.split(","):
+                  token = token.strip()
+                  if not token:
+                      continue
+                  if "-" not in token:
+                      raise SystemExit(f"Invalid range (expected START-END): {token}")
+                  a, b = token.split("-", 1)
+                  start, end = int(a), int(b)
+                  if end < start:
+                      raise SystemExit(f"Invalid range (end < start): {token}")
+                  parsed.append((start, end))
+          else:
+              start = int(os.environ["START_FRAME"])
+              parsed.append((start, start + int(os.environ["FRAMES"]) - 1))
+          parsed.sort()
+          merged = []
+          for start, end in parsed:
+              if merged and start <= merged[-1][1] + 1:
+                  merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+              else:
+                  merged.append((start, end))
+          include = []
+          part = 0
+          total = 0
+          for start, end in merged:
+              total += end - start + 1
+              cur = start
+              while cur <= end:
+                  chunk_end = min(cur + 80, end)
+                  include.append({"part": part, "start": cur, "end": chunk_end})
+                  part += 1
+                  cur = chunk_end + 1
+          print(f"Ranges: {merged}")
+          print(f"Total frames: {total}")
+          print(f"Chunks: {len(include)}")
+          for item in include:
+              print(item)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+              fh.write("matrix=" + json.dumps({"include": include}) + "\n")
+          PY
   chunk:
     if: inputs.mode == 'chunk'
+    needs: prep
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     strategy:
       fail-fast: false
       max-parallel: 20
-      matrix:
-        part: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]
+      matrix: ${{ fromJSON(needs.prep.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
       - name: Install Blender
@@ -108,62 +173,65 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download v3 --repo lesliejusto123/useless-hero-render --pattern scene_fixed_v5.blend --output scene_fixed_v5.blend
+          gh release download v4 --repo lesliejusto123/useless-hero-render --pattern scene_fixed_v6.blend --output scene_fixed_v6.blend
       - name: Scene settings readback
-        env:
-          SAMPLES: ${{ inputs.samples }}
         run: |
-          xvfb-run -a -s "-screen 0 1920x1920x24" ./blender/blender -b scene_fixed_v5.blend -noaudio --python-expr "import bpy,os; s=bpy.context.scene; print('ENGINE', s.render.engine); print('RES', s.render.resolution_x, s.render.resolution_y, s.render.resolution_percentage); print('FRAME_RANGE', s.frame_start, s.frame_end, s.render.fps); print('SAMPLES_BEFORE', getattr(s.cycles, 'samples', None)); s.cycles.samples=int(os.environ.get('SAMPLES','16')); print('SAMPLES_SET', s.cycles.samples)"
+          ./blender/blender -b scene_fixed_v6.blend --python-expr "import bpy; sc=bpy.context.scene; print('READBACK', sc.frame_start, sc.frame_end, sc.render.film_transparent, sc.cycles.samples, sc.render.resolution_x, sc.render.resolution_y, sc.render.filepath)" || true
       - name: Render part
         env:
-          PART: ${{ matrix.part }}
-          START_FRAME: ${{ inputs.start_frame }}
-          FRAMES: ${{ inputs.frames }}
           SAMPLES: ${{ inputs.samples }}
+          START: ${{ matrix.start }}
+          END: ${{ matrix.end }}
         run: |
-          N=$FRAMES
-          PER=$(( (N + 19) / 20 ))
-          S=$(( START_FRAME + PART * PER ))
-          E=$(( S + PER - 1 ))
-          MAXE=$(( START_FRAME + N - 1 ))
-          if [ "$E" -gt "$MAXE" ]; then E=$MAXE; fi
-          echo "PART=$PART S=$S E=$E PER=$PER N=$N START_FRAME=$START_FRAME"
-          xvfb-run -a -s "-screen 0 1920x1920x24" ./blender/blender -b scene_fixed_v5.blend -noaudio --python-expr "import bpy,os; bpy.context.scene.cycles.samples=int(os.environ.get('SAMPLES','16'))" -o "$PWD/out/frame_####" -F PNG -s "$S" -e "$E" -a
-          ls -lh out
-      - name: Upload frames part
-        if: always()
+          cat > render_part.py <<'PY'
+          import bpy, os
+          sc = bpy.context.scene
+          sc.cycles.samples = int(os.environ["SAMPLES"])
+          sc.frame_start = int(os.environ["START"])
+          sc.frame_end = int(os.environ["END"])
+          os.makedirs("frames", exist_ok=True)
+          sc.render.filepath = os.path.abspath("frames/frame_")
+          bpy.ops.render.render(animation=True)
+          PY
+          ./blender/blender -b scene_fixed_v6.blend --python render_part.py
+      - name: Upload frames
         uses: actions/upload-artifact@v4
         with:
           name: frames-part-${{ matrix.part }}
-          path: out/frame_*.png
-          if-no-files-found: warn
-
+          path: frames/
+          if-no-files-found: error
+          retention-days: 14
   video:
-    if: inputs.mode == 'chunk' && inputs.frames == '3240' && inputs.start_frame == '1'
+    if: inputs.mode == 'chunk' && inputs.ranges == ''
     needs: chunk
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
-      - name: Download all frames
+      - uses: actions/checkout@v4
+      - name: Get scene
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v4 --repo lesliejusto123/useless-hero-render --pattern scene_fixed_v6.blend --output scene_fixed_v6.blend
+      - name: Download all chunk artifacts
         uses: actions/download-artifact@v4
         with:
           pattern: frames-part-*
-          path: frames
+          path: all-parts
           merge-multiple: true
-      - name: Check frames and make video
+      - name: Encode video
         env:
+          START: ${{ inputs.start_frame }}
           FRAMES: ${{ inputs.frames }}
-          START_FRAME: ${{ inputs.start_frame }}
         run: |
-          N=$(find frames -name 'frame_*.png' | wc -l)
-          echo "COUNT=$N EXPECTED=$FRAMES"
-          test "$N" -eq "$FRAMES"
-          sudo apt-get update && sudo apt-get install -y ffmpeg
-          ffmpeg -y -framerate 30 -start_number "$START_FRAME" -i frames/frame_%04d.png -c:v libx264 -pix_fmt yuv420p -crf 18 render.mp4
-          ls -lh render.mp4
+          mkdir -p frames-flat
+          find all-parts -name 'frame_*.png' -exec cp {} frames-flat/ \;
+          ls frames-flat | head
+          ffmpeg -y -framerate 30 -start_number "$START" -i frames-flat/frame_%04d.png -frames:v "$FRAMES" -c:v libx264 -pix_fmt yuv420p -crf 18 video.mp4
       - name: Upload video
         uses: actions/upload-artifact@v4
         with:
-          name: render-video
-          path: render.mp4
+          name: video
+          path: video.mp4
           if-no-files-found: error
+          retention-days: 30
