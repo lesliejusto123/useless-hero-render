@@ -14,7 +14,7 @@ on:
       start_frame:
         description: "First frame (chunk mode)"
         required: true
-        default: "1"
+        default: "1621"
       frames:
         description: "Total frames to render in chunk mode (e.g. 3240 for the full video)"
         required: true
