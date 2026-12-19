@@ -14,19 +14,19 @@ on:
       start_frame:
         description: "First frame (chunk mode, used when ranges is empty)"
         required: true
-        default: "82"
+        default: "1"
       frames:
-        description: "Total frames to render in chunk mode when ranges is empty (e.g. 3240 for the full video)"
+        description: "Total frames to render in chunk mode when ranges is empty (3240 for the full video)"
         required: true
-        default: "81"
+        default: "3240"
       samples:
-        description: "Cycles samples"
+        description: "Cycles samples (scene is EEVEE Next, this only sets cycles.samples)"
         required: true
         default: "16"
       ranges:
-        description: "Comma-separated exact ranges for chunk mode (Render9 defaults: 82-162,712-888,1633-1752,2001-2052 = 430 frames; leave empty to use start_frame+frames)"
+        description: "Comma-separated exact ranges for chunk mode (v25 full render default: 1-3240 = 3240 frames; leave empty to use start_frame+frames)"
         required: false
-        default: "82-162,712-888,1633-1752,2001-2052"
+        default: "1-3240"
       frame_list:
         description: "Comma-separated exact frames (benchmark mode)"
         required: false
@@ -64,10 +64,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download v4 --repo lesliejusto123/useless-hero-render --pattern scene_fixed_v6.blend --output scene_fixed_v6.blend
+          gh release download v25 --repo lesliejusto123/useless-hero-render --pattern scene_fixed_v25.blend --output scene_fixed_v25.blend
+          sha256sum scene_fixed_v25.blend
       - name: Scene settings readback
         run: |
-          ./blender/blender -b scene_fixed_v6.blend --python-expr "import bpy; sc=bpy.context.scene; print('READBACK', sc.frame_start, sc.frame_end, sc.render.film_transparent, sc.cycles.samples, sc.render.resolution_x, sc.render.resolution_y, sc.render.filepath)" || true
+          ./blender/blender -b scene_fixed_v25.blend --python-expr "import bpy; sc=bpy.context.scene; print('READBACK', sc.render.engine, sc.frame_start, sc.frame_end, sc.render.fps, sc.render.resolution_x, sc.render.resolution_y, sc.camera.name if sc.camera else None)" || true
       - name: Render benchmark frames
         env:
           SAMPLES: ${{ inputs.samples }}
@@ -87,7 +88,7 @@ jobs:
               sc.render.filepath = os.path.abspath(f"benchmark/frame_{frame:04d}.png")
               bpy.ops.render.render(write_still=True)
           PY
-          ./blender/blender -b scene_fixed_v6.blend --python render_benchmark.py
+          ./blender/blender -b scene_fixed_v25.blend --python render_benchmark.py
       - name: Upload benchmark frames
         uses: actions/upload-artifact@v4
         with:
@@ -177,10 +178,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download v4 --repo lesliejusto123/useless-hero-render --pattern scene_fixed_v6.blend --output scene_fixed_v6.blend
+          gh release download v25 --repo lesliejusto123/useless-hero-render --pattern scene_fixed_v25.blend --output scene_fixed_v25.blend
+          sha256sum scene_fixed_v25.blend
       - name: Scene settings readback
         run: |
-          ./blender/blender -b scene_fixed_v6.blend --python-expr "import bpy; sc=bpy.context.scene; print('READBACK', sc.frame_start, sc.frame_end, sc.render.film_transparent, sc.cycles.samples, sc.render.resolution_x, sc.render.resolution_y, sc.render.filepath)" || true
+          ./blender/blender -b scene_fixed_v25.blend --python-expr "import bpy; sc=bpy.context.scene; print('READBACK', sc.render.engine, sc.frame_start, sc.frame_end, sc.render.fps, sc.render.resolution_x, sc.render.resolution_y, sc.camera.name if sc.camera else None)" || true
       - name: Render part
         env:
           SAMPLES: ${{ inputs.samples }}
@@ -197,7 +199,7 @@ jobs:
           sc.render.filepath = os.path.abspath("frames/frame_")
           bpy.ops.render.render(animation=True)
           PY
-          ./blender/blender -b scene_fixed_v6.blend --python render_part.py
+          ./blender/blender -b scene_fixed_v25.blend --python render_part.py
       - name: Upload frames
         uses: actions/upload-artifact@v4
         with:
@@ -206,17 +208,12 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   video:
-    if: inputs.mode == 'chunk' && inputs.ranges == ''
+    if: inputs.mode == 'chunk' && (inputs.ranges == '' || inputs.ranges == '1-3240')
     needs: chunk
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
-      - name: Get scene
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release download v4 --repo lesliejusto123/useless-hero-render --pattern scene_fixed_v6.blend --output scene_fixed_v6.blend
       - name: Download all chunk artifacts
         uses: actions/download-artifact@v4
         with:
@@ -231,7 +228,8 @@ jobs:
           mkdir -p frames-flat
           find all-parts -name 'frame_*.png' -exec cp {} frames-flat/ \;
           ls frames-flat | head
-          ffmpeg -y -framerate 30 -start_number "$START" -i frames-flat/frame_%04d.png -frames:v "$FRAMES" -c:v libx264 -pix_fmt yuv420p -crf 18 video.mp4
+          ls frames-flat | wc -l
+          ffmpeg -y -framerate 24 -start_number "$START" -i frames-flat/frame_%04d.png -frames:v "$FRAMES" -c:v libx264 -pix_fmt yuv420p -crf 18 video.mp4
       - name: Upload video
         uses: actions/upload-artifact@v4
         with:
